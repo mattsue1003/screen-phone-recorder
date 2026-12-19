@@ -64,12 +64,16 @@
     <div id="qrBox"><img id="qrImg" alt="QR Code"><div>用手機相機掃描，然後在手機上按「開始傳送」</div></div>
     <div class="or">— 或使用接在電腦上的鏡頭 —</div>
     <button id="btnCam" class="full">連接電腦的鏡頭與麥克風</button>
-    <label>鏡頭<select id="selCam" disabled><option>（請先按上方按鈕）</option></select></label>
-    <label>麥克風<select id="selMic" disabled><option>（請先按上方按鈕）</option></select></label>
+    <label>鏡頭<select id="selCam" disabled><option value="">（尚未連接）</option></select></label>
+    <label>聲音來源<select id="selAudio">
+      <option value="mac">電腦（Mac）的麥克風</option>
+      <option value="phone">手機的麥克風（需先連接手機）</option>
+    </select></label>
+    <label>電腦麥克風<select id="selMic" disabled><option value="">（尚未連接）</option></select></label>
     <div id="stCam" class="status">尚未連接</div>
-    <label>麥克風音量放大 <b id="volTxt">300%</b><input id="rngVol" type="range" min="50" max="800" step="10" value="300"></label>
+    <label>麥克風音量放大 <b id="volTxt">100%</b><input id="rngVol" type="range" min="50" max="800" step="10" value="100"></label>
     <div id="meter"><div id="meterBar"></div></div>
-    <div class="hint" style="margin-bottom:6px">對著手機正常說話，讓音量條大約落在一半到八成；太短就把音量放大往右拉。</div>
+    <div class="hint" style="margin-bottom:6px">正常說話，讓音量條大約落在一半到八成；太短就把音量放大往右拉。</div>
 
     <h2>③ 錄影方式</h2>
     <select id="selMode">
@@ -211,6 +215,34 @@
     $('volTxt').textContent = $('rngVol').value + '%';
     if (S.gain) S.gain.gain.value = +$('rngVol').value / 100;
   };
+  // 依「聲音來源」決定用電腦麥克風還是手機麥克風
+  const fillSel = (sel, devs, kind, cur) => {
+    sel.innerHTML = '';
+    devs.filter(d => d.kind === kind).forEach((d, i) => {
+      const o = new Option(d.label || `${kind} ${i + 1}`, d.deviceId); o.selected = d.deviceId === cur; sel.add(o);
+    });
+  };
+  const setVol = v => { $('rngVol').value = v; $('rngVol').oninput(); };
+  async function applyAudio(micId) {
+    const live = st => st && st.getAudioTracks().some(t => t.readyState === 'live');
+    if ($('selAudio').value === 'phone') {
+      if (!live(S.phoneMic)) { say('手機還沒連接，請先掃 QR Code；目前先用電腦麥克風。'); $('selAudio').value = 'mac'; }
+      else { S.mic = S.phoneMic; setVol(300); wireMic(); refreshButtons(); return; }
+    }
+    try {
+      if (micId || !live(S.macMic)) {
+        stopStream(S.macMic);
+        S.macMic = await navigator.mediaDevices.getUserMedia({
+          audio: { deviceId: micId ? { exact: micId } : undefined, echoCancellation: false, noiseSuppression: true } });
+        fillSel($('selMic'), await navigator.mediaDevices.enumerateDevices(), 'audioinput',
+          S.macMic.getAudioTracks()[0].getSettings().deviceId);
+      }
+      S.mic = S.macMic; setVol(100);
+    } catch (e) { S.mic = null; say('無法開啟電腦麥克風：' + e.message); }
+    wireMic(); refreshButtons();
+  }
+  $('selAudio').onchange = () => applyAudio();
+
   function meter() {
     let pk = 0;
     if (S.an && S.micSrc) { S.an.getFloatTimeDomainData(S.buf); for (const v of S.buf) pk = Math.max(pk, Math.abs(v)); }
@@ -306,8 +338,8 @@
     $('btnStart').disabled = S.recording || !S.screen;
     $('btnStop').disabled = !S.recording;
     $('btnPhone').disabled = S.recording;
-    for (const id of ['btnScreen', 'btnCam', 'selCam', 'selMic', 'selMode'])
-      $(id).disabled = S.recording || ((id === 'selCam' || id === 'selMic') && !S.cam && !S.mic);
+    for (const id of ['btnScreen', 'btnCam', 'selCam', 'selMic', 'selMode', 'selAudio'])
+      $(id).disabled = S.recording || (id === 'selCam' && !$('selCam').value.length) || (id === 'selMic' && !S.macMic);
   }
 
   $('btnScreen').onclick = async () => {
@@ -346,18 +378,19 @@
       call.answer(undefined, { sdpTransform: hq });
       call.on('stream', rs => {
         if (S.phoneStream === rs) return;
-        stopStream(S.cam); stopStream(S.mic);
+        stopStream(S.cam);
         S.phoneStream = rs;
-        S.cam = new MediaStream(rs.getVideoTracks()); S.mic = new MediaStream(rs.getAudioTracks());
+        S.cam = new MediaStream(rs.getVideoTracks()); S.phoneMic = new MediaStream(rs.getAudioTracks());
         camVid.srcObject = S.cam; camVid.play().catch(() => {});
-        micEl.srcObject = S.mic; micEl.play().catch(() => {}); wireMic();
+        micEl.srcObject = S.phoneMic; micEl.play().catch(() => {});
         $('qrBox').style.display = 'none'; $('chkMirror').checked = false;
-        $('stCam').textContent = '已連接：手機鏡頭＋手機麥克風'; $('stCam').className = 'status ok';
-        say(''); refreshButtons();
+        $('stCam').textContent = '已連接：手機鏡頭'; $('stCam').className = 'status ok';
+        say(''); applyAudio();
       });
       call.on('close', () => {
         if (!S.phoneStream) return;
-        S.phoneStream = null; S.cam = S.mic = null; camVid.srcObject = null; wireMic();
+        S.phoneStream = S.phoneMic = null; S.cam = null; camVid.srcObject = null;
+        if ($('selAudio').value === 'phone') { $('selAudio').value = 'mac'; applyAudio(); }
         $('stCam').textContent = '手機已中斷連線'; $('stCam').className = 'status';
       });
     });
@@ -365,23 +398,17 @@
   };
 
   async function openCam(camId, micId) {
-    S.phoneStream = null;
-    stopStream(S.cam); stopStream(S.mic); S.cam = S.mic = null;
+    S.phoneStream = S.phoneMic = null; $('selAudio').value = 'mac';
+    stopStream(S.cam); stopStream(S.mic); stopStream(S.macMic); S.cam = S.mic = S.macMic = null;
     const s = await navigator.mediaDevices.getUserMedia({
       video: { deviceId: camId ? { exact: camId } : undefined, width: { ideal: 1920 }, height: { ideal: 1080 } },
       audio: { deviceId: micId ? { exact: micId } : undefined, echoCancellation: false, noiseSuppression: true },
     });
-    S.cam = new MediaStream(s.getVideoTracks()); S.mic = new MediaStream(s.getAudioTracks());
-    camVid.srcObject = S.cam; await camVid.play().catch(() => {}); wireMic();
+    S.cam = new MediaStream(s.getVideoTracks()); S.mic = S.macMic = new MediaStream(s.getAudioTracks());
+    camVid.srcObject = S.cam; await camVid.play().catch(() => {}); setVol(100); wireMic();
     const devs = await navigator.mediaDevices.enumerateDevices();
-    const fill = (sel, kind, cur) => {
-      sel.innerHTML = '';
-      devs.filter(d => d.kind === kind).forEach((d, i) => {
-        const o = new Option(d.label || `${kind} ${i + 1}`, d.deviceId); o.selected = d.deviceId === cur; sel.add(o);
-      });
-    };
-    fill($('selCam'), 'videoinput', s.getVideoTracks()[0]?.getSettings().deviceId);
-    fill($('selMic'), 'audioinput', s.getAudioTracks()[0]?.getSettings().deviceId);
+    fillSel($('selCam'), devs, 'videoinput', s.getVideoTracks()[0]?.getSettings().deviceId);
+    fillSel($('selMic'), devs, 'audioinput', s.getAudioTracks()[0]?.getSettings().deviceId);
     $('stCam').textContent = '已連接：' + (s.getVideoTracks()[0]?.label || '鏡頭');
     $('stCam').className = 'status ok';
   }
@@ -391,7 +418,12 @@
     refreshButtons();
   };
   $('btnCam').onclick = () => reopen();
-  $('selCam').onchange = $('selMic').onchange = () => reopen($('selCam').value, $('selMic').value);
+  $('selCam').onchange = () => reopen($('selCam').value, $('selMic').value);
+  $('selMic').onchange = () => {
+    if (S.phoneStream) { $('selAudio').value = 'mac'; applyAudio($('selMic').value); }
+    else if (S.cam) reopen($('selCam').value, $('selMic').value);
+    else applyAudio($('selMic').value);
+  };
 
   // ---------- 錄影 ----------
   function pickMime() {
@@ -411,7 +443,8 @@
     return r;
   }
 
-  function startRecording() {
+  async function startRecording() {
+    if (!S.mic) await applyAudio();   // 還沒有聲音來源時，自動開啟所選的麥克風
     const mode = $('selMode').value, mime = pickMime();
     if (!mime) return say('這個瀏覽器不支援錄影，請改用 Chrome。');
     if (mode !== 'pip' && !S.cam) return say('分開存檔需要先連接鏡頭。');
@@ -469,7 +502,7 @@
   $('btnStart').onclick = startRecording;
   $('btnStop').onclick = stopRecording;
   window.addEventListener('beforeunload', e => { if (S.recording) { e.preventDefault(); e.returnValue = ''; } });
-  window.__recApi = { wireMic, startRecording, stopRecording, screenVid, camVid, refreshButtons };
+  window.__recApi = { applyAudio, wireMic, startRecording, stopRecording, screenVid, camVid, refreshButtons };
 
   if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) say('這個瀏覽器不支援螢幕擷取，請改用 Chrome。');
   draw();
