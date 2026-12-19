@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>螢幕＋手機鏡頭錄影</title>
+<style>
+  :root { --bg:#14161a; --panel:#1e2127; --line:#2f343d; --text:#e8eaed; --dim:#9aa0a6; --accent:#4c8dff; --rec:#ff4d4f; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:-apple-system,"PingFang TC","Noto Sans TC",sans-serif; background:var(--bg); color:var(--text); }
+  .wrap { display:grid; grid-template-columns:340px 1fr; gap:16px; padding:16px; min-height:100vh; }
+  @media (max-width:860px){ .wrap{ grid-template-columns:1fr; } }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:14px; }
+  h1 { font-size:18px; margin:0 0 12px; }
+  h2 { font-size:13px; color:var(--dim); margin:16px 0 8px; font-weight:600; }
+  h2:first-of-type { margin-top:0; }
+  button { font:inherit; color:var(--text); background:#2a2f38; border:1px solid var(--line); border-radius:8px; padding:9px 12px; cursor:pointer; }
+  button:hover:not(:disabled){ background:#343a45; }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; }
+  button.rec { background:var(--rec); border-color:var(--rec); color:#fff; font-weight:600; }
+  button.full { width:100%; margin-bottom:8px; }
+  select, input[type=range] { width:100%; font:inherit; }
+  select { background:#2a2f38; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:7px; margin-bottom:8px; }
+  label { display:block; font-size:13px; margin-bottom:6px; }
+  label.row { display:flex; align-items:center; gap:8px; }
+  .status { font-size:12px; color:var(--dim); margin:-2px 0 8px; }
+  .status.ok { color:#5fd38d; }
+  .corners { display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-bottom:8px; }
+  .stage { display:flex; flex-direction:column; gap:12px; min-width:0; }
+  .canvasBox { background:#000; border-radius:12px; overflow:hidden; display:flex; align-items:center; justify-content:center; min-height:300px; }
+  canvas { max-width:100%; max-height:72vh; display:block; touch-action:none; }
+  .bar { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+  .timer { font-variant-numeric:tabular-nums; font-size:20px; min-width:80px; }
+  .dot { width:12px; height:12px; border-radius:50%; background:#555; }
+  .dot.on { background:var(--rec); animation:blink 1s infinite; }
+  @keyframes blink { 50%{ opacity:.3; } }
+  #files a { display:block; color:#8ab4ff; font-size:14px; margin:4px 0; }
+  .hint { font-size:12px; color:var(--dim); line-height:1.6; }
+  #msg { color:#ffb86b; font-size:13px; min-height:18px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="panel">
+    <h1>螢幕＋手機鏡頭錄影</h1>
+
+    <h2>① 螢幕或視窗</h2>
+    <button id="btnScreen" class="full">選擇要錄的螢幕／視窗</button>
+    <div id="stScreen" class="status">尚未選擇</div>
+
+    <h2>② 手機鏡頭與聲音</h2>
+    <button id="btnCam" class="full">連接鏡頭與麥克風</button>
+    <label>鏡頭<select id="selCam" disabled><option>（請先按上方按鈕）</option></select></label>
+    <label>麥克風<select id="selMic" disabled><option>（請先按上方按鈕）</option></select></label>
+    <div id="stCam" class="status">尚未連接</div>
+
+    <h2>③ 錄影方式</h2>
+    <select id="selMode">
+      <option value="pip">圓形鏡頭放在畫面角落（一個檔案）</option>
+      <option value="separate">螢幕、手機鏡頭分開存（兩個檔案）</option>
+      <option value="both">兩種都要（三個檔案）</option>
+    </select>
+
+    <h2>④ 圓形鏡頭</h2>
+    <div class="corners">
+      <button data-corner="tl">↖ 左上</button><button data-corner="tr">↗ 右上</button>
+      <button data-corner="bl">↙ 左下</button><button data-corner="br">↘ 右下</button>
+    </div>
+    <label>大小<input id="rngSize" type="range" min="10" max="50" value="24"></label>
+    <label class="row"><input id="chkMirror" type="checkbox" checked> 鏡像（像照鏡子）</label>
+    <div class="hint">也可以直接在右邊預覽畫面上拖曳圓圈，錄影中也能移動。</div>
+  </div>
+
+  <div class="stage">
+    <div class="canvasBox"><canvas id="cv" width="1280" height="720"></canvas></div>
+    <div class="panel bar">
+      <span id="dot" class="dot"></span>
+      <span id="timer" class="timer">00:00</span>
+      <button id="btnStart" class="rec" disabled>● 開始錄影</button>
+      <button id="btnStop" disabled>■ 停止並存檔</button>
+      <span id="msg"></span>
+    </div>
+    <div class="panel">
+      <h2>錄好的檔案</h2>
+      <div id="files" class="hint">停止錄影後會自動下載，並列在這裡。</div>
+    </div>
+    <div class="panel hint">
+      <b>手機怎麼連？</b><br>
+      iPhone：和 Mac 登入同一個 Apple 帳號、開啟 Wi‑Fi 與藍牙，把手機靠近 Mac，鏡頭與麥克風選單就會出現「iPhone」（接續互通相機）。<br>
+      Android：手機與 Mac 各安裝 Camo、DroidCam 或 Iriun 這類 App，連上後它會出現在鏡頭選單裡。<br>
+      錄影時可以切到別的視窗操作，這個分頁請保持開著、不要關閉或最小化。
+    </div>
+  </div>
+</div>
+
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const cv = $('cv'), ctx = cv.getContext('2d');
+  const screenVid = document.createElement('video');
+  const camVid = document.createElement('video');
+  for (const v of [screenVid, camVid]) { v.muted = true; v.playsInline = true; v.autoplay = true; }
+
+  const S = {
+    screen: null, cam: null, mic: null,
+    bubble: { fx: 0.88, fy: 0.82 },   // 圓心位置（佔畫面比例）
+    recorders: [], recording: false, t0: 0, audioCtx: null, drag: null,
+  };
+  window.__rec = S; // 方便除錯
+
+  const say = t => { $('msg').textContent = t || ''; };
+
+  // ---------- 繪製 ----------
+  function bubbleGeom() {
+    const W = cv.width, H = cv.height;
+    const r = Math.min(W, H) * (+$('rngSize').value / 100) / 2;
+    const cx = Math.min(W - r - 4, Math.max(r + 4, S.bubble.fx * W));
+    const cy = Math.min(H - r - 4, Math.max(r + 4, S.bubble.fy * H));
+    return { cx, cy, r };
+  }
+
+  function draw() {
+    const hasS = screenVid.videoWidth > 0, hasC = camVid.videoWidth > 0;
+    // 沒在錄影時，畫布尺寸跟著螢幕來源；錄影中固定尺寸避免編碼中斷
+    if (!S.recording) {
+      let W = 1280, H = 720;
+      if (hasS) { W = screenVid.videoWidth; H = screenVid.videoHeight; }
+      W -= W % 2; H -= H % 2;
+      if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
+    }
+    const W = cv.width, H = cv.height;
+    ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+    if (hasS) {
+      const k = Math.min(W / screenVid.videoWidth, H / screenVid.videoHeight);
+      const w = screenVid.videoWidth * k, h = screenVid.videoHeight * k;
+      ctx.drawImage(screenVid, (W - w) / 2, (H - h) / 2, w, h);
+    } else {
+      ctx.fillStyle = '#777'; ctx.font = `${Math.round(H / 22)}px sans-serif`; ctx.textAlign = 'center';
+      ctx.fillText('請先選擇要錄的螢幕或視窗', W / 2, H / 2);
+    }
+    if (hasC && $('selMode').value !== 'separate') {
+      const { cx, cy, r } = bubbleGeom();
+      const vw = camVid.videoWidth, vh = camVid.videoHeight, s = Math.min(vw, vh);
+      ctx.save();
+      ctx.shadowColor = 'rgba(0,0,0,.45)'; ctx.shadowBlur = r * 0.18;
+      ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fillStyle = '#000'; ctx.fill();
+      ctx.shadowColor = 'transparent';
+      ctx.clip();
+      ctx.translate(cx, cy);
+      if ($('chkMirror').checked) ctx.scale(-1, 1);
+      ctx.drawImage(camVid, (vw - s) / 2, (vh - s) / 2, s, s, -r, -r, r * 2, r * 2);
+      ctx.restore();
+      ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.lineWidth = Math.max(2, r * 0.04); ctx.strokeStyle = '#fff'; ctx.stroke();
+    }
+    if (S.recording) {
+      const sec = Math.floor((performance.now() - S.t0) / 1000);
+      $('timer').textContent = String(Math.floor(sec / 60)).padStart(2, '0') + ':' + String(sec % 60).padStart(2, '0');
+    }
+  }
+
+  // 用 Worker 計時：分頁切到背景時，一般計時器會被瀏覽器降速，Worker 不會
+  const worker = new Worker(URL.createObjectURL(new Blob(
+    ['setInterval(()=>postMessage(0), 1000/30)'], { type: 'text/javascript' })));
+  worker.onmessage = draw;
+
+  // ---------- 拖曳圓圈 ----------
+  const toCanvas = e => {
+    const b = cv.getBoundingClientRect();
+    return { x: (e.clientX - b.left) * cv.width / b.width, y: (e.clientY - b.top) * cv.height / b.height };
+  };
+  cv.addEventListener('pointerdown', e => {
+    const p = toCanvas(e), g = bubbleGeom();
+    if (Math.hypot(p.x - g.cx, p.y - g.cy) <= g.r) {
+      S.drag = { dx: p.x - g.cx, dy: p.y - g.cy }; cv.setPointerCapture(e.pointerId);
+    }
+  });
+  cv.addEventListener('pointermove', e => {
+    if (!S.drag) return;
+    const p = toCanvas(e);
+    S.bubble.fx = (p.x - S.drag.dx) / cv.width; S.bubble.fy = (p.y - S.drag.dy) / cv.height;
+  });
+  cv.addEventListener('pointerup', () => { S.drag = null; });
+  document.querySelectorAll('[data-corner]').forEach(b => b.onclick = () => {
+    const c = b.dataset.corner;
+    const g = bubbleGeom(), pad = Math.min(cv.width, cv.height) * 0.03;
+    S.bubble.fx = (c[1] === 'l' ? g.r + pad : cv.width - g.r - pad) / cv.width;
+    S.bubble.fy = (c[0] === 't' ? g.r + pad : cv.height - g.r - pad) / cv.height;
+  });
+
+  // ---------- 來源 ----------
+  const stopStream = s => s && s.getTracks().forEach(t => t.stop());
+  function refreshButtons() {
+    $('btnStart').disabled = S.recording || !S.screen;
+    $('btnStop').disabled = !S.recording;
+    for (const id of ['btnScreen', 'btnCam', 'selCam', 'selMic', 'selMode'])
+      $(id).disabled = S.recording || ((id === 'selCam' || id === 'selMic') && !S.cam && !S.mic);
+  }
+
+  $('btnScreen').onclick = async () => {
+    try {
+      const s = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 30 }, audio: true });
+      stopStream(S.screen); S.screen = s;
+      screenVid.srcObject = s; await screenVid.play().catch(() => {});
+      const hasAudio = s.getAudioTracks().length > 0;
+      $('stScreen').textContent = '已選擇：' + (s.getVideoTracks()[0].label || '螢幕') + (hasAudio ? '（含電腦聲音）' : '（不含電腦聲音）');
+      $('stScreen').className = 'status ok';
+      s.getVideoTracks()[0].onended = () => {
+        if (S.recording) stopRecording();
+        S.screen = null; screenVid.srcObject = null;
+        $('stScreen').textContent = '已停止分享'; $('stScreen').className = 'status'; refreshButtons();
+      };
+      say('');
+    } catch (e) { if (e.name !== 'NotAllowedError') say('無法擷取螢幕：' + e.message); }
+    refreshButtons();
+  };
+
+  async function openCam(camId, micId) {
+    stopStream(S.cam); stopStream(S.mic); S.cam = S.mic = null;
+    const s = await navigator.mediaDevices.getUserMedia({
+      video: { deviceId: camId ? { exact: camId } : undefined, width: { ideal: 1920 }, height: { ideal: 1080 } },
+      audio: { deviceId: micId ? { exact: micId } : undefined, echoCancellation: false, noiseSuppression: true },
+    });
+    S.cam = new MediaStream(s.getVideoTracks()); S.mic = new MediaStream(s.getAudioTracks());
+    camVid.srcObject = S.cam; await camVid.play().catch(() => {});
+    const devs = await navigator.mediaDevices.enumerateDevices();
+    const fill = (sel, kind, cur) => {
+      sel.innerHTML = '';
+      devs.filter(d => d.kind === kind).forEach((d, i) => {
+        const o = new Option(d.label || `${kind} ${i + 1}`, d.deviceId); o.selected = d.deviceId === cur; sel.add(o);
+      });
+    };
+    fill($('selCam'), 'videoinput', s.getVideoTracks()[0]?.getSettings().deviceId);
+    fill($('selMic'), 'audioinput', s.getAudioTracks()[0]?.getSettings().deviceId);
+    $('stCam').textContent = '已連接：' + (s.getVideoTracks()[0]?.label || '鏡頭');
+    $('stCam').className = 'status ok';
+  }
+  const reopen = async (camId, micId) => {
+    try { await openCam(camId, micId); say(''); }
+    catch (e) { say('無法開啟鏡頭／麥克風：' + e.message); }
+    refreshButtons();
+  };
+  $('btnCam').onclick = () => reopen();
+  $('selCam').onchange = $('selMic').onchange = () => reopen($('selCam').value, $('selMic').value);
+
+  // ---------- 錄影 ----------
+  function pickMime() {
+    const list = ['video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm'];
+    return list.find(m => window.MediaRecorder && MediaRecorder.isTypeSupported(m)) || '';
+  }
+
+  function makeRecorder(stream, name, mime) {
+    const chunks = [];
+    const r = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 8_000_000 });
+    r.ondataavailable = e => e.data.size && chunks.push(e.data);
+    r.done = new Promise(res => r.onstop = () => {
+      const ext = mime.startsWith('video/mp4') ? 'mp4' : 'webm';
+      res({ name: `${name}.${ext}`, blob: new Blob(chunks, { type: mime.split(';')[0] }) });
+    });
+    r.start(1000);
+    return r;
+  }
+
+  function startRecording() {
+    const mode = $('selMode').value, mime = pickMime();
+    if (!mime) return say('這個瀏覽器不支援錄影，請改用 Chrome。');
+    if (mode !== 'pip' && !S.cam) return say('分開存檔需要先連接鏡頭。');
+
+    // 混音：手機麥克風＋電腦聲音
+    const AC = window.AudioContext || window.webkitAudioContext;
+    S.audioCtx = new AC();
+    const dest = S.audioCtx.createMediaStreamDestination();
+    let hasAudio = false;
+    for (const st of [S.mic, S.screen]) {
+      if (st && st.getAudioTracks().length) {
+        S.audioCtx.createMediaStreamSource(new MediaStream(st.getAudioTracks())).connect(dest); hasAudio = true;
+      }
+    }
+    const mixed = hasAudio ? dest.stream.getAudioTracks() : [];
+
+    S.recording = true; S.t0 = performance.now(); draw();
+    const d = new Date(), p = n => String(n).padStart(2, '0');
+    const stamp = `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+    S.recorders = [];
+    try {
+      if (mode !== 'separate')
+        S.recorders.push(makeRecorder(new MediaStream([...cv.captureStream(30).getVideoTracks(), ...mixed]), `錄影-${stamp}`, mime));
+      if (mode !== 'pip') {
+        S.recorders.push(makeRecorder(new MediaStream([...S.screen.getVideoTracks(), ...mixed]), `螢幕-${stamp}`, mime));
+        S.recorders.push(makeRecorder(new MediaStream([...S.cam.getVideoTracks(), ...(S.mic ? S.mic.getAudioTracks() : [])]), `手機鏡頭-${stamp}`, mime));
+      }
+    } catch (e) {
+      S.recording = false; S.recorders.forEach(r => r.state !== 'inactive' && r.stop()); S.recorders = [];
+      say('無法開始錄影：' + e.message); refreshButtons(); return;
+    }
+    $('dot').classList.add('on');
+    say(hasAudio ? '錄影中…' : '錄影中…（沒有聲音來源，影片會是無聲的）');
+    refreshButtons();
+  }
+
+  async function stopRecording() {
+    if (!S.recording) return;
+    S.recorders.forEach(r => r.state !== 'inactive' && r.stop());
+    const files = await Promise.all(S.recorders.map(r => r.done));
+    S.recording = false; S.recorders = [];
+    S.audioCtx && S.audioCtx.close(); S.audioCtx = null;
+    $('dot').classList.remove('on');
+    const box = $('files');
+    if (!box.querySelector('a')) box.textContent = '';
+    for (const f of files) {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(f.blob); a.download = f.name;
+      a.textContent = `⬇ ${f.name}（${(f.blob.size / 1048576).toFixed(1)} MB）`;
+      box.prepend(a); a.click();
+    }
+    say('已存檔，請到「下載項目」資料夾查看。');
+    refreshButtons();
+    return files;
+  }
+
+  $('btnStart').onclick = startRecording;
+  $('btnStop').onclick = stopRecording;
+  window.addEventListener('beforeunload', e => { if (S.recording) { e.preventDefault(); e.returnValue = ''; } });
+  window.__recApi = { startRecording, stopRecording, screenVid, camVid, refreshButtons };
+
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) say('這個瀏覽器不支援螢幕擷取，請改用 Chrome。');
+  draw();
+})();
+</script>
+</body>
+</html>
