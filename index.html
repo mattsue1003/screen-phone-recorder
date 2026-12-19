@@ -38,6 +38,14 @@
   #files a { display:block; color:#8ab4ff; font-size:14px; margin:4px 0; }
   .hint { font-size:12px; color:var(--dim); line-height:1.6; }
   #msg { color:#ffb86b; font-size:13px; min-height:18px; }
+  #qrBox { display:none; text-align:center; background:#fff; color:#222; border-radius:10px; padding:10px; margin-bottom:8px; font-size:12px; }
+  #qrBox img { width:200px; height:200px; image-rendering:pixelated; }
+  #qrBox div { word-break:break-all; }
+  .or { text-align:center; font-size:12px; color:var(--dim); margin:2px 0 8px; }
+  #phone { display:none; flex-direction:column; align-items:center; gap:14px; padding:18px; min-height:100vh; }
+  #phone video { width:100%; max-width:520px; border-radius:14px; background:#000; }
+  #phone button { font-size:20px; padding:16px 22px; width:100%; max-width:520px; }
+  #pStatus { font-size:17px; text-align:center; }
 </style>
 </head>
 <body>
@@ -50,7 +58,10 @@
     <div id="stScreen" class="status">尚未選擇</div>
 
     <h2>② 手機鏡頭與聲音</h2>
-    <button id="btnCam" class="full">連接鏡頭與麥克風</button>
+    <button id="btnPhone" class="full primary">📱 用手機當鏡頭（掃 QR Code）</button>
+    <div id="qrBox"><img id="qrImg" alt="QR Code"><div>用手機相機掃描，然後在手機上按「開始傳送」</div></div>
+    <div class="or">— 或使用接在電腦上的鏡頭 —</div>
+    <button id="btnCam" class="full">連接電腦的鏡頭與麥克風</button>
     <label>鏡頭<select id="selCam" disabled><option>（請先按上方按鈕）</option></select></label>
     <label>麥克風<select id="selMic" disabled><option>（請先按上方按鈕）</option></select></label>
     <div id="stCam" class="status">尚未連接</div>
@@ -87,16 +98,73 @@
     </div>
     <div class="panel hint">
       <b>手機怎麼連？</b><br>
-      iPhone：和 Mac 登入同一個 Apple 帳號、開啟 Wi‑Fi 與藍牙，把手機靠近 Mac，鏡頭與麥克風選單就會出現「iPhone」（接續互通相機）。<br>
-      Android：手機與 Mac 各安裝 Camo、DroidCam 或 Iriun 這類 App，連上後它會出現在鏡頭選單裡。<br>
+      按「用手機當鏡頭」，用手機相機掃 QR Code，在手機上按「開始傳送」並允許相機與麥克風，畫面和聲音就會傳到這裡。iPhone 和 Android 都可以，不用安裝 App。手機和電腦請連同一個 Wi‑Fi。<br>
       錄影時可以切到別的視窗操作，這個分頁請保持開著、不要關閉或最小化。
     </div>
   </div>
 </div>
 
+<div id="phone">
+  <h1>📱 手機鏡頭</h1>
+  <video id="pVid" autoplay muted playsinline></video>
+  <div id="pStatus">按下按鈕後，請允許使用相機與麥克風。</div>
+  <button id="pStart" class="primary">開始傳送鏡頭與聲音</button>
+  <button id="pFlip" style="display:none">🔄 切換前／後鏡頭</button>
+  <div class="hint">傳送期間請保持這個頁面開著、螢幕不要關。手機與電腦連同一個 Wi‑Fi 效果最好。</div>
+</div>
+
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js"></script>
 <script>
 (() => {
   const $ = id => document.getElementById(id);
+  // 提高手機傳來的聲音品質（Opus 128 kbps）
+  const hq = sdp => sdp.replace(/a=fmtp:(\d+) ([^\r\n]*useinbandfec=1[^\r\n]*)/g, 'a=fmtp:$1 $2;maxaveragebitrate=128000');
+
+  // ---------- 手機端：網址帶 ?phone=代碼 時，只顯示傳送畫面 ----------
+  const phoneId = new URLSearchParams(location.search).get('phone');
+  if (phoneId) {
+    document.querySelector('.wrap').style.display = 'none';
+    $('phone').style.display = 'flex';
+    let stream, call, facing = 'environment';
+    const st = t => { $('pStatus').textContent = t; };
+    const vOpt = () => ({ facingMode: facing, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } });
+    const keepAwake = () => navigator.wakeLock && navigator.wakeLock.request('screen').catch(() => {});
+    document.addEventListener('visibilitychange', () => { if (stream && !document.hidden) keepAwake(); });
+    $('pStart').onclick = async () => {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: vOpt(), audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+      } catch (e) { return st('無法開啟相機或麥克風：' + e.message); }
+      $('pVid').srcObject = stream; keepAwake();
+      $('pStart').style.display = 'none'; $('pFlip').style.display = '';
+      st('連線中…');
+      const peer = new Peer();
+      peer.on('open', () => {
+        call = peer.call(phoneId, stream, { sdpTransform: hq });
+        const pc = call.peerConnection;
+        pc.addEventListener('connectionstatechange', () => st(({
+          connected: '✅ 已連線，正在把畫面與聲音傳到電腦', connecting: '連線中…',
+          failed: '❌ 連線失敗，請確認手機和電腦在同一個 Wi‑Fi 後重新掃描', disconnected: '連線中斷，嘗試恢復中…',
+          closed: '連線已結束' })[pc.connectionState] || pc.connectionState));
+        call.on('close', () => st('連線已結束，要再用請重新掃描 QR Code'));
+      });
+      peer.on('error', e => st(e.type === 'peer-unavailable'
+        ? '❌ 找不到電腦端，請在電腦上重新產生 QR Code 再掃一次' : '連線錯誤：' + e.type));
+    };
+    $('pFlip').onclick = async () => {
+      facing = facing === 'user' ? 'environment' : 'user';
+      stream.getVideoTracks().forEach(t => t.stop());
+      try {
+        const nt = (await navigator.mediaDevices.getUserMedia({ video: vOpt() })).getVideoTracks()[0];
+        const sender = call && call.peerConnection.getSenders().find(s => s.track && s.track.kind === 'video');
+        if (sender) await sender.replaceTrack(nt);
+        stream = new MediaStream([nt, ...stream.getAudioTracks()]); $('pVid').srcObject = stream;
+      } catch (e) { st('無法切換鏡頭：' + e.message); }
+    };
+    return;
+  }
+
   const cv = $('cv'), ctx = cv.getContext('2d');
   const screenVid = document.createElement('video');
   const camVid = document.createElement('video');
@@ -108,6 +176,8 @@
     recorders: [], recording: false, t0: 0, audioCtx: null, drag: null,
   };
   window.__rec = S; // 方便除錯
+  // 手機傳來的聲音要掛在（靜音的）播放元件上，瀏覽器才會把它送進混音
+  const micEl = new Audio(); micEl.muted = true;
 
   const say = t => { $('msg').textContent = t || ''; };
 
@@ -194,6 +264,7 @@
   function refreshButtons() {
     $('btnStart').disabled = S.recording || !S.screen;
     $('btnStop').disabled = !S.recording;
+    $('btnPhone').disabled = S.recording;
     for (const id of ['btnScreen', 'btnCam', 'selCam', 'selMic', 'selMode'])
       $(id).disabled = S.recording || ((id === 'selCam' || id === 'selMic') && !S.cam && !S.mic);
   }
@@ -216,7 +287,44 @@
     refreshButtons();
   };
 
+  // ---------- 手機無線鏡頭（電腦端） ----------
+  $('btnPhone').onclick = () => {
+    if (typeof Peer === 'undefined' || typeof qrcode === 'undefined') return say('連線元件載入失敗，請確認網路後重新整理頁面。');
+    if (S.peer) S.peer.destroy();
+    const id = 'rec-' + crypto.randomUUID();
+    const local = ['localhost', '127.0.0.1'].includes(location.hostname);
+    const base = local ? 'https://mattsue1003.github.io/screen-phone-recorder/' : location.origin + location.pathname;
+    $('stCam').textContent = '準備中…'; $('stCam').className = 'status';
+    S.peer = new Peer(id);
+    S.peer.on('open', () => {
+      const q = qrcode(0, 'M'); q.addData(base + '?phone=' + id); q.make();
+      $('qrImg').src = q.createDataURL(6, 2); $('qrBox').style.display = 'block';
+      $('stCam').textContent = '等待手機掃描…';
+    });
+    S.peer.on('call', call => {
+      call.answer(undefined, { sdpTransform: hq });
+      call.on('stream', rs => {
+        if (S.phoneStream === rs) return;
+        stopStream(S.cam); stopStream(S.mic);
+        S.phoneStream = rs;
+        S.cam = new MediaStream(rs.getVideoTracks()); S.mic = new MediaStream(rs.getAudioTracks());
+        camVid.srcObject = S.cam; camVid.play().catch(() => {});
+        micEl.srcObject = S.mic; micEl.play().catch(() => {});
+        $('qrBox').style.display = 'none'; $('chkMirror').checked = false;
+        $('stCam').textContent = '已連接：手機鏡頭＋手機麥克風'; $('stCam').className = 'status ok';
+        say(''); refreshButtons();
+      });
+      call.on('close', () => {
+        if (!S.phoneStream) return;
+        S.phoneStream = null; S.cam = S.mic = null; camVid.srcObject = null;
+        $('stCam').textContent = '手機已中斷連線'; $('stCam').className = 'status';
+      });
+    });
+    S.peer.on('error', e => { $('stCam').textContent = '手機連線錯誤：' + e.type; $('stCam').className = 'status'; });
+  };
+
   async function openCam(camId, micId) {
+    S.phoneStream = null;
     stopStream(S.cam); stopStream(S.mic); S.cam = S.mic = null;
     const s = await navigator.mediaDevices.getUserMedia({
       video: { deviceId: camId ? { exact: camId } : undefined, width: { ideal: 1920 }, height: { ideal: 1080 } },
