@@ -38,6 +38,8 @@
   #files a { display:block; color:#8ab4ff; font-size:14px; margin:4px 0; }
   .hint { font-size:12px; color:var(--dim); line-height:1.6; }
   #msg { color:#ffb86b; font-size:13px; min-height:18px; }
+  #meter { height:10px; background:#2a2f38; border-radius:5px; overflow:hidden; margin-bottom:6px; }
+  #meterBar { height:100%; width:0; background:#5fd38d; }
   #qrBox { display:none; text-align:center; background:#fff; color:#222; border-radius:10px; padding:10px; margin-bottom:8px; font-size:12px; }
   #qrBox img { width:200px; height:200px; image-rendering:pixelated; }
   #qrBox div { word-break:break-all; }
@@ -65,6 +67,9 @@
     <label>鏡頭<select id="selCam" disabled><option>（請先按上方按鈕）</option></select></label>
     <label>麥克風<select id="selMic" disabled><option>（請先按上方按鈕）</option></select></label>
     <div id="stCam" class="status">尚未連接</div>
+    <label>麥克風音量放大 <b id="volTxt">300%</b><input id="rngVol" type="range" min="50" max="800" step="10" value="300"></label>
+    <div id="meter"><div id="meterBar"></div></div>
+    <div class="hint" style="margin-bottom:6px">對著手機正常說話，讓音量條大約落在一半到八成；太短就把音量放大往右拉。</div>
 
     <h2>③ 錄影方式</h2>
     <select id="selMode">
@@ -173,13 +178,48 @@
   const S = {
     screen: null, cam: null, mic: null,
     bubble: { fx: 0.88, fy: 0.82 },   // 圓心位置（佔畫面比例）
-    recorders: [], recording: false, t0: 0, audioCtx: null, drag: null,
+    recorders: [], recording: false, t0: 0, drag: null,
   };
   window.__rec = S; // 方便除錯
   // 手機傳來的聲音要掛在（靜音的）播放元件上，瀏覽器才會把它送進混音
   const micEl = new Audio(); micEl.muted = true;
 
   const say = t => { $('msg').textContent = t || ''; };
+
+  // ---------- 麥克風音訊：放大 → 限幅（防爆音）→ 音量條 ----------
+  function audio() {
+    if (!S.ac) {
+      const ac = S.ac = new (window.AudioContext || window.webkitAudioContext)();
+      S.gain = ac.createGain(); S.gain.gain.value = +$('rngVol').value / 100;
+      S.comp = ac.createDynamicsCompressor();
+      S.comp.threshold.value = -8; S.comp.knee.value = 6; S.comp.ratio.value = 12;
+      S.comp.attack.value = 0.003; S.comp.release.value = 0.25;
+      S.an = ac.createAnalyser(); S.an.fftSize = 1024; S.buf = new Float32Array(1024);
+      S.micDest = ac.createMediaStreamDestination();
+      S.gain.connect(S.comp); S.comp.connect(S.an); S.comp.connect(S.micDest);
+    }
+    if (S.ac.state === 'suspended') S.ac.resume();
+    return S.ac;
+  }
+  function wireMic() {
+    if (S.micSrc) { S.micSrc.disconnect(); S.micSrc = null; }
+    if (S.mic && S.mic.getAudioTracks().length) {
+      S.micSrc = audio().createMediaStreamSource(S.mic); S.micSrc.connect(S.gain);
+    }
+  }
+  $('rngVol').oninput = () => {
+    $('volTxt').textContent = $('rngVol').value + '%';
+    if (S.gain) S.gain.gain.value = +$('rngVol').value / 100;
+  };
+  function meter() {
+    let pk = 0;
+    if (S.an && S.micSrc) { S.an.getFloatTimeDomainData(S.buf); for (const v of S.buf) pk = Math.max(pk, Math.abs(v)); }
+    S.pk = Math.max(pk, (S.pk || 0) * 0.9);
+    const db = S.pk > 0.001 ? 20 * Math.log10(S.pk) : -60;      // -60 dB ~ 0 dB 對應 0 ~ 100%
+    const pct = Math.max(0, Math.min(100, (db + 60) / 60 * 100));
+    $('meterBar').style.width = pct + '%';
+    $('meterBar').style.background = pct > 92 ? '#ff4d4f' : pct > 50 ? '#5fd38d' : '#e0b84c';
+  }
 
   // ---------- 繪製 ----------
   function bubbleGeom() {
@@ -224,6 +264,7 @@
       ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2);
       ctx.lineWidth = Math.max(2, r * 0.04); ctx.strokeStyle = '#fff'; ctx.stroke();
     }
+    meter();
     if (S.recording) {
       const sec = Math.floor((performance.now() - S.t0) / 1000);
       $('timer').textContent = String(Math.floor(sec / 60)).padStart(2, '0') + ':' + String(sec % 60).padStart(2, '0');
@@ -309,14 +350,14 @@
         S.phoneStream = rs;
         S.cam = new MediaStream(rs.getVideoTracks()); S.mic = new MediaStream(rs.getAudioTracks());
         camVid.srcObject = S.cam; camVid.play().catch(() => {});
-        micEl.srcObject = S.mic; micEl.play().catch(() => {});
+        micEl.srcObject = S.mic; micEl.play().catch(() => {}); wireMic();
         $('qrBox').style.display = 'none'; $('chkMirror').checked = false;
         $('stCam').textContent = '已連接：手機鏡頭＋手機麥克風'; $('stCam').className = 'status ok';
         say(''); refreshButtons();
       });
       call.on('close', () => {
         if (!S.phoneStream) return;
-        S.phoneStream = null; S.cam = S.mic = null; camVid.srcObject = null;
+        S.phoneStream = null; S.cam = S.mic = null; camVid.srcObject = null; wireMic();
         $('stCam').textContent = '手機已中斷連線'; $('stCam').className = 'status';
       });
     });
@@ -331,7 +372,7 @@
       audio: { deviceId: micId ? { exact: micId } : undefined, echoCancellation: false, noiseSuppression: true },
     });
     S.cam = new MediaStream(s.getVideoTracks()); S.mic = new MediaStream(s.getAudioTracks());
-    camVid.srcObject = S.cam; await camVid.play().catch(() => {});
+    camVid.srcObject = S.cam; await camVid.play().catch(() => {}); wireMic();
     const devs = await navigator.mediaDevices.enumerateDevices();
     const fill = (sel, kind, cur) => {
       sel.innerHTML = '';
@@ -376,14 +417,11 @@
     if (mode !== 'pip' && !S.cam) return say('分開存檔需要先連接鏡頭。');
 
     // 混音：手機麥克風＋電腦聲音
-    const AC = window.AudioContext || window.webkitAudioContext;
-    S.audioCtx = new AC();
-    const dest = S.audioCtx.createMediaStreamDestination();
+    const ac = audio(), dest = S.recDest = ac.createMediaStreamDestination();
     let hasAudio = false;
-    for (const st of [S.mic, S.screen]) {
-      if (st && st.getAudioTracks().length) {
-        S.audioCtx.createMediaStreamSource(new MediaStream(st.getAudioTracks())).connect(dest); hasAudio = true;
-      }
+    if (S.micSrc) { S.comp.connect(dest); hasAudio = true; }
+    if (S.screen.getAudioTracks().length) {
+      S.scrSrc = ac.createMediaStreamSource(new MediaStream(S.screen.getAudioTracks())); S.scrSrc.connect(dest); hasAudio = true;
     }
     const mixed = hasAudio ? dest.stream.getAudioTracks() : [];
 
@@ -396,7 +434,7 @@
         S.recorders.push(makeRecorder(new MediaStream([...cv.captureStream(30).getVideoTracks(), ...mixed]), `錄影-${stamp}`, mime));
       if (mode !== 'pip') {
         S.recorders.push(makeRecorder(new MediaStream([...S.screen.getVideoTracks(), ...mixed]), `螢幕-${stamp}`, mime));
-        S.recorders.push(makeRecorder(new MediaStream([...S.cam.getVideoTracks(), ...(S.mic ? S.mic.getAudioTracks() : [])]), `手機鏡頭-${stamp}`, mime));
+        S.recorders.push(makeRecorder(new MediaStream([...S.cam.getVideoTracks(), ...(S.micSrc ? S.micDest.stream.getAudioTracks() : [])]), `手機鏡頭-${stamp}`, mime));
       }
     } catch (e) {
       S.recording = false; S.recorders.forEach(r => r.state !== 'inactive' && r.stop()); S.recorders = [];
@@ -412,7 +450,8 @@
     S.recorders.forEach(r => r.state !== 'inactive' && r.stop());
     const files = await Promise.all(S.recorders.map(r => r.done));
     S.recording = false; S.recorders = [];
-    S.audioCtx && S.audioCtx.close(); S.audioCtx = null;
+    try { S.comp.disconnect(S.recDest); } catch (e) {}
+    if (S.scrSrc) { S.scrSrc.disconnect(); S.scrSrc = null; }
     $('dot').classList.remove('on');
     const box = $('files');
     if (!box.querySelector('a')) box.textContent = '';
@@ -430,7 +469,7 @@
   $('btnStart').onclick = startRecording;
   $('btnStop').onclick = stopRecording;
   window.addEventListener('beforeunload', e => { if (S.recording) { e.preventDefault(); e.returnValue = ''; } });
-  window.__recApi = { startRecording, stopRecording, screenVid, camVid, refreshButtons };
+  window.__recApi = { wireMic, startRecording, stopRecording, screenVid, camVid, refreshButtons };
 
   if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) say('這個瀏覽器不支援螢幕擷取，請改用 Chrome。');
   draw();
